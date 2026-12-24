@@ -1,5 +1,5 @@
 # 📄 Smart Document Q&A Chatbot
-
+### 🚀 Live Demo: [DocuMind AI Assistant](https://documind-enterprise-ai.streamlit.app/)
 A Python-based AI chatbot built using **Streamlit** and **Google Gemini API** that allows users to upload PDF or TXT documents and ask questions strictly based on the uploaded content.
 
 ## Features
