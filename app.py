@@ -1,84 +1,148 @@
 import streamlit as st
 from pypdf import PdfReader
 from google import genai
+from datetime import datetime
 
-# Page setup
-st.set_page_config(page_title="Document Q&A Chatbot", page_icon="📄")
-st.title("📄 Smart Document Q&A Chatbot")
-st.write("Apni PDF ya TXT file upload karein aur usse jude koi bhi sawal poochein!")
+# Page Configuration
+st.set_page_config(
+    page_title="DocuMind AI | Enterprise Document Q&A",
+    page_icon="📄",
+    layout="wide"
+)
 
-# Sidebar mein API Key dalne ka option
+st.title("📄 DocuMind AI: Intelligent Document Q&A Assistant")
+st.markdown("Upload a **PDF** or **TXT** document to generate executive summaries and ask context-grounded questions.")
+
+# Sidebar Settings & Document Metrics
 with st.sidebar:
-    st.header("🔑 Settings")
-    api_key = st.text_input("Yahan apni Gemini API Key dalein:", type="password")
-    st.markdown("[Free Gemini API Key yahan se lein](https://google.com)")
+    st.header("🔑 API Configuration")
+    api_key = st.text_input("Enter Google Gemini API Key:", type="password")
+    st.markdown("[Get a Free Gemini API Key (Google AI Studio)](https://google.com)")
+    st.divider()
 
-# Uploaded file (PDF ya TXT) se text nikalne ka function
-def get_document_text(uploaded_file):
+# Extract Text & Metadata from Uploaded Document
+@st.cache_data(show_spinner=False)
+def extract_document_data(file_bytes, file_name):
+    import io
     text = ""
-    if uploaded_file.name.endswith(".pdf"):
-        pdf_reader = PdfReader(uploaded_file)
-        for page in pdf_reader.pages:
+    page_count = 1
+    if file_name.endswith(".pdf"):
+        pdf_reader = PdfReader(io.BytesIO(file_bytes))
+        page_count = len(pdf_reader.pages)
+        for idx, page in enumerate(pdf_reader.pages):
             extracted = page.extract_text()
             if extracted:
-                text += extracted + "\n"
-    elif uploaded_file.name.endswith(".txt"):
-        text = uploaded_file.read().decode("utf-8")
-    return text
+                text += f"\n--- Page {idx + 1} ---\n{extracted}"
+    elif file_name.endswith(".txt"):
+        text = file_bytes.decode("utf-8")
+    word_count = len(text.split())
+    return text, page_count, word_count
 
-# File uploader (PDF aur TXT dono support karta hai)
-uploaded_file = st.file_uploader("Apna document chunein (PDF ya TXT)", type=["pdf", "txt"])
+# File Uploader
+uploaded_file = st.file_uploader("Upload Document (PDF or TXT)", type=["pdf", "txt"])
 
 if uploaded_file is not None:
-    st.success(f"'{uploaded_file.name}' successfully upload ho gayi hai!")
-    
-    # Chat history save rakhne ke liye
-    if "messages" not in st.session_state:
+    file_bytes = uploaded_file.getvalue()
+    doc_text, page_count, word_count = extract_document_data(file_bytes, uploaded_file.name)
+
+    # Reset chat if a new file is uploaded
+    if "current_file" not in st.session_state or st.session_state.current_file != uploaded_file.name:
+        st.session_state.current_file = uploaded_file.name
         st.session_state.messages = []
 
-    # Purani chat screen par dikhayein
+    # Sidebar Document Stats & Actions
+    with st.sidebar:
+        st.subheader("📊 Document Analytics")
+        col_a, col_b = st.columns(2)
+        col_a.metric("Pages", page_count)
+        col_b.metric("Words", f"{word_count:,}")
+
+        st.divider()
+        st.subheader("⚡ Quick Actions")
+        summarize_btn = st.button("📝 Generate Executive Summary", use_container_width=True)
+        if st.button("🗑️ Clear Chat History", use_container_width=True):
+            st.session_state.messages = []
+            st.rerun()
+
+        if st.session_state.messages:
+            transcript = f"DocuMind AI Transcript - {uploaded_file.name}\nGenerated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n" + "="*50 + "\n\n"
+            for msg in st.session_state.messages:
+                role_label = "USER" if msg["role"] == "user" else "ASSISTANT"
+                transcript += f"[{role_label}]:\n{msg['content']}\n\n"
+            st.download_button(
+                "⬇️ Download Chat Transcript",
+                data=transcript.encode("utf-8"),
+                file_name=f"transcript_{uploaded_file.name}.txt",
+                mime="text/plain",
+                use_container_width=True
+            )
+
+    st.success(f"✅ Loaded **{uploaded_file.name}** ({page_count} pages, {word_count:,} words)")
+
+    # Helper to call Gemini with strict grounding
+    def ask_gemini(query, is_summary=False):
+        client = genai.Client(api_key=api_key)
+        recent_history = "\n".join(
+            [f"{m['role'].capitalize()}: {m['content']}" for m in st.session_state.messages[-4:]]
+        )
+        if is_summary:
+            task_instruction = "Provide a concise, well-structured Executive Summary of this document with 5-7 key bullet points and main takeaways."
+        else:
+            task_instruction = f"Answer the user's question accurately.\nRecent Conversation:\n{recent_history}\n\nUser Question: {query}"
+
+        prompt = f"""
+        You are an enterprise AI Document Analyst.
+        STRICT GROUNDING RULE: Answer ONLY using facts explicitly stated in the Document Text below. 
+        If the answer cannot be found in the document, reply exactly: "This information is not available in the uploaded document."
+        Cite page numbers (e.g., [Page 1]) when available.
+
+        Document Text:
+        {doc_text}
+
+        Task:
+        {task_instruction}
+        """
+        response = client.models.generate_content(
+            model="gemini-3.5-flash-lite",
+            contents=prompt,
+        )
+        return response.text
+
+    # Handle 1-Click Summary
+    if summarize_btn:
+        if not api_key:
+            st.error("⚠️ Please enter your Google Gemini API Key in the sidebar first!")
+        else:
+            st.session_state.messages.append({"role": "user", "content": "Generate an Executive Summary of this document."})
+            with st.spinner("Analyzing document and generating summary..."):
+                try:
+                    summary = ask_gemini("", is_summary=True)
+                    st.session_state.messages.append({"role": "assistant", "content": summary})
+                except Exception as e:
+                    st.error(f"API Error: {e}")
+
+    # Display Chat History
     for message in st.session_state.messages:
         with st.chat_message(message["role"]):
             st.markdown(message["content"])
 
-    # User ka sawal (Prompt)
-    user_question = st.chat_input("Document ke baare mein apna sawal yahan likhein...")
+    # Chat Input
+    user_question = st.chat_input("Ask a question about the uploaded document...")
 
     if user_question:
         if not api_key:
-            st.error("⚠️ Kripya pehle left side (Sidebar) mein apni Gemini API Key dalein!")
+            st.error("⚠️ Please enter your Google Gemini API Key in the sidebar first!")
         else:
-            # User ka sawal dikhayein
             st.session_state.messages.append({"role": "user", "content": user_question})
             with st.chat_message("user"):
                 st.markdown(user_question)
 
-            # AI se jawab generate karein
             with st.chat_message("assistant"):
-                with st.spinner("Document padhkar jawab taiyar kiya ja raha hai..."):
+                with st.spinner("Searching document for grounded answer..."):
                     try:
-                        doc_text = get_document_text(uploaded_file)
-                        client = genai.Client(api_key=api_key)
-                        
-                        # Khaas Prompt taaki chatbot sirf uploaded file se hi jawab de
-                        prompt = f"""
-                        You are a helpful AI assistant. Read the document below carefully and answer the user's question accurately.
-                        Strict Rule: Answer ONLY based on the text provided below. If the answer is not in the document, clearly say 'This information is not available in the uploaded document.'
-
-                        Document Text:
-                        {doc_text}
-
-                        User Question: {user_question}
-                        """
-                        
-                        response = client.models.generate_content(
-                            model="gemini-3.5-flash-lite",
-                            contents=prompt,
-                        )
-                        
-                        answer = response.text
+                        answer = ask_gemini(user_question, is_summary=False)
                         st.markdown(answer)
                         st.session_state.messages.append({"role": "assistant", "content": answer})
-                        
+                        st.rerun()
                     except Exception as e:
-                        st.error(f"Error aaya hai: {e}")
+                        st.error(f"API Error: {e}")
